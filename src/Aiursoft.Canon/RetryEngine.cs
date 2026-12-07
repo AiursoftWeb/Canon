@@ -68,7 +68,7 @@ public class RetryEngine : ITransientDependency
                     throw;
                 }
 
-                _logger.LogCritical(e,
+                _logger.LogWarning(e,
                     "A task that was asked to retry failed. Will retry soon. Current attempt is {Current}. maximum attempts is {Max}", i, attempts);
 
                 await Task.Delay(ExponentialBackoffTimeSlot(i) * 1000);
