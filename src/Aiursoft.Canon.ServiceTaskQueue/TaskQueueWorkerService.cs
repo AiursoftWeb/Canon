@@ -11,10 +11,16 @@ public class TaskQueueWorkerService(
 {
     private Timer? _timer;
     private Timer? _cleanupTimer;
-    private readonly SemaphoreSlim _semaphore = new(1, 1);
+    private int _isProcessing;
+    private int _disposed;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
+
         logger.LogInformation("Task Queue Worker is starting");
         _timer = new Timer(ProcessTasks, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(100));
         _cleanupTimer = new Timer(CleanupOldTasks, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
@@ -23,16 +29,31 @@ public class TaskQueueWorkerService(
 
     private void ProcessTasks(object? state)
     {
-        if (!_semaphore.Wait(0))
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _isProcessing, 1, 0) != 0)
         {
             return;
         }
 
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             var queues = taskQueue.GetQueuesWithPendingTasks().ToList();
             foreach (var queueName in queues)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    break;
+                }
+
                 var task = taskQueue.TryDequeueNextTask(queueName);
                 if (task != null)
                 {
@@ -40,9 +61,13 @@ public class TaskQueueWorkerService(
                 }
             }
         }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Task Queue Worker: failed to process pending tasks");
+        }
         finally
         {
-            _semaphore.Release();
+            Interlocked.Exchange(ref _isProcessing, 0);
         }
     }
 
@@ -70,6 +95,11 @@ public class TaskQueueWorkerService(
 
     private void CleanupOldTasks(object? state)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         try
         {
             logger.LogInformation("Task Queue Worker: cleaning up old task records");
@@ -83,17 +113,34 @@ public class TaskQueueWorkerService(
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
+
         logger.LogInformation("Task Queue Worker is stopping");
-        _timer?.Change(Timeout.Infinite, 0);
-        _cleanupTimer?.Change(Timeout.Infinite, 0);
+        try
+        {
+            _timer?.Change(Timeout.Infinite, 0);
+            _cleanupTimer?.Change(Timeout.Infinite, 0);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore race if Dispose ran concurrently with StopAsync.
+        }
+
         return Task.CompletedTask;
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _timer?.Dispose();
         _cleanupTimer?.Dispose();
-        _semaphore.Dispose();
         GC.SuppressFinalize(this);
     }
 }
