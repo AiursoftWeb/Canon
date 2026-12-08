@@ -1,4 +1,6 @@
 using Aiursoft.Canon.TaskQueue;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Aiursoft.Canon.Tests;
 
@@ -60,5 +62,32 @@ public class ServiceTaskQueueTests
 
         Assert.IsTrue(queue.HasPendingOrProcessingTasks("queueA"));
         Assert.IsFalse(queue.HasPendingOrProcessingTasks("queueB"));
+    }
+
+    [TestMethod]
+    public async Task WorkerService_RapidStartStopDispose_DoesNotThrowObjectDisposedException()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new object());
+        await using var provider = services.BuildServiceProvider();
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+
+        for (var i = 0; i < 100; i++)
+        {
+            var queue = new ServiceTaskQueue();
+            queue.QueueWithDependency<object>($"q-{i}", "work", _ => Task.CompletedTask);
+            var worker = new TaskQueueWorkerService(
+                queue,
+                scopeFactory,
+                NullLogger<TaskQueueWorkerService>.Instance);
+
+            await worker.StartAsync(CancellationToken.None);
+            // Immediately stop and dispose while the dueTime=0 timer callback is racing on the ThreadPool.
+            await worker.StopAsync(CancellationToken.None);
+            worker.Dispose();
+            // Idempotent Dispose and StopAsync after Dispose must not throw.
+            worker.Dispose();
+            await worker.StopAsync(CancellationToken.None);
+        }
     }
 }
