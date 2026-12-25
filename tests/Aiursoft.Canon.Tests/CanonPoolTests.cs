@@ -84,4 +84,20 @@ public class CanonPoolTests
         // Assert
         Assert.IsTrue(taskAdded);
     }
+
+    [TestMethod]
+    public async Task RunAllTasksInPoolAsync_WithNonPositiveParallelism_ThrowsArgumentOutOfRangeException()
+    {
+        var pool = _serviceProvider!.GetRequiredService<CanonPool>();
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => pool.RunAllTasksInPoolAsync(0));
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => pool.RunAllTasksInPoolAsync(-3));
+    }
+
+    [TestMethod]
+    public async Task RunAllTasksInPoolAsync_WhenEmpty_CompletesImmediately()
+    {
+        var pool = _serviceProvider!.GetRequiredService<CanonPool>();
+        await pool.RunAllTasksInPoolAsync();
+    }
 }

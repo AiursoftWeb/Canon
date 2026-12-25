@@ -63,4 +63,67 @@ public class CanonQueueTests
         stopwatch.Stop();
         Assert.IsLessThan(5000, stopwatch.ElapsedMilliseconds, "All actions should finish in 5 seconds.");
     }
+
+    private sealed class DisposableFailingQueueDependency(TaskCompletionSource<bool> disposedSignal) : IDisposable
+    {
+        public Task FailAsync() => throw new InvalidOperationException("Queue dependency failure");
+
+        public void Dispose()
+        {
+            disposedSignal.TrySetResult(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task QueueNew_WithStartEngineFalse_DoesNotRunUntilRunTasksInQueueCalled()
+    {
+        var queue = _serviceProvider!.GetRequiredService<CanonQueue>();
+        var executed = 0;
+
+        queue.QueueNew(() =>
+        {
+            Interlocked.Increment(ref executed);
+            return Task.CompletedTask;
+        }, startTheEngine: false);
+        queue.QueueNew(() =>
+        {
+            Interlocked.Increment(ref executed);
+            return Task.CompletedTask;
+        }, startTheEngine: false);
+
+        Assert.AreEqual(0, executed);
+        Assert.IsTrue(queue.Engine.IsCompleted);
+
+        await queue.RunTasksInQueue(2);
+        Assert.AreEqual(2, executed);
+    }
+
+    [TestMethod]
+    public async Task RunTasksInQueue_WithNonPositiveParallelism_ThrowsArgumentOutOfRangeException()
+    {
+        var queue = _serviceProvider!.GetRequiredService<CanonQueue>();
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => queue.RunTasksInQueue(0));
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => queue.RunTasksInQueue(-1));
+    }
+
+    [TestMethod]
+    public async Task QueueWithDependency_WhenTaskThrows_CatchesExceptionAndDisposesDependency()
+    {
+        var disposedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddTaskCanon()
+            .AddSingleton(disposedSignal)
+            .AddTransient<DisposableFailingQueueDependency>()
+            .BuildServiceProvider();
+
+        var queue = services.GetRequiredService<CanonQueue>();
+        queue.QueueWithDependency<DisposableFailingQueueDependency>(dep => dep.FailAsync());
+
+        await queue.Engine;
+        var completed = await Task.WhenAny(disposedSignal.Task, Task.Delay(3000));
+        Assert.AreEqual(disposedSignal.Task, completed);
+        Assert.IsTrue(await disposedSignal.Task);
+    }
 }

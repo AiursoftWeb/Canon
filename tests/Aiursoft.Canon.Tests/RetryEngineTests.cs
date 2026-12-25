@@ -108,4 +108,52 @@ public class RetryEngineTests
             Assert.IsTrue(e is WebException);
         }
     }
+
+    [TestMethod]
+    public async Task RunWithRetry_WhenTaskCanceled_RethrowsImmediatelyWithoutRetryOrOnError()
+    {
+        var engine = new RetryEngine(_logger);
+        var attempts = 0;
+        var errorCallbackCount = 0;
+
+        await Assert.ThrowsExactlyAsync<TaskCanceledException>(() =>
+            engine.RunWithRetry<int>(_ =>
+            {
+                attempts++;
+                throw new TaskCanceledException("cancelled");
+            }, attempts: 3, onError: _ => errorCallbackCount++));
+
+        Assert.AreEqual(1, attempts);
+        Assert.AreEqual(0, errorCallbackCount);
+    }
+
+    [TestMethod]
+    public async Task RunWithRetry_WithZeroAttempts_ThrowsInvalidOperationException()
+    {
+        var engine = new RetryEngine(_logger);
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            engine.RunWithRetry(_ => Task.FromResult(1), attempts: 0));
+    }
+
+    [TestMethod]
+    public async Task RunWithRetry_InvokesOnErrorOnEachFailure()
+    {
+        var engine = new RetryEngine(_logger);
+        var capturedErrors = new List<Exception>();
+
+        var result = await engine.RunWithRetry(attempt =>
+        {
+            if (attempt < 2)
+            {
+                throw new InvalidOperationException($"fail-{attempt}");
+            }
+
+            return Task.FromResult("ok");
+        }, attempts: 3, onError: ex => capturedErrors.Add(ex));
+
+        Assert.AreEqual("ok", result);
+        Assert.HasCount(1, capturedErrors);
+        Assert.AreEqual("fail-1", capturedErrors[0].Message);
+    }
 }
