@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Aiursoft.Canon.Tests;
@@ -252,5 +253,111 @@ public class CacheServiceTests
 
         // Assert
         Assert.IsFalse(memoryCache.TryGetValue(cacheKey, out _));
+    }
+
+    [TestMethod]
+    public async Task QueryCacheWithSelector_ReturnsDefault_WhenFallbackReturnsNull()
+    {
+        var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var cacheService = new CacheService(memoryCache, _logger);
+        var selectorCalled = false;
+
+        var result = await cacheService.QueryCacheWithSelector(
+            "null-key",
+            () => Task.FromResult<string?>(null),
+            s =>
+            {
+                selectorCalled = true;
+                return s?.Length ?? -1;
+            });
+
+        Assert.AreEqual(0, result);
+        Assert.IsFalse(selectorCalled);
+        Assert.IsFalse(memoryCache.TryGetValue("null-key", out _));
+    }
+
+    [TestMethod]
+    public async Task RunWithCache_DoesNotCache_WhenConditionFalseOrZeroDuration()
+    {
+        var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var cacheService = new CacheService(memoryCache, _logger);
+        var calls = 0;
+
+        var r1 = await cacheService.RunWithCache(
+            "cond-key",
+            () => Task.FromResult(++calls),
+            cacheCondition: _ => false);
+        var r2 = await cacheService.RunWithCache(
+            "cond-key",
+            () => Task.FromResult(++calls),
+            cacheCondition: _ => false);
+
+        Assert.AreEqual(1, r1);
+        Assert.AreEqual(2, r2);
+
+        var r3 = await cacheService.RunWithCache(
+            "zero-key",
+            () => Task.FromResult(++calls),
+            cachedMinutes: _ => TimeSpan.Zero);
+        var r4 = await cacheService.RunWithCache(
+            "zero-key",
+            () => Task.FromResult(++calls),
+            cachedMinutes: _ => TimeSpan.Zero);
+
+        Assert.AreEqual(3, r3);
+        Assert.AreEqual(4, r4);
+    }
+
+    [TestMethod]
+    public async Task QueryCacheWithSelector_DoesNotCache_WhenConditionFalseOrZeroDuration()
+    {
+        var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var cacheService = new CacheService(memoryCache, _logger);
+        var calls = 0;
+
+        var r1 = await cacheService.QueryCacheWithSelector(
+            "sel-cond-key",
+            () => Task.FromResult($"v{++calls}"),
+            v => v,
+            cacheCondition: _ => false);
+        var r2 = await cacheService.QueryCacheWithSelector(
+            "sel-cond-key",
+            () => Task.FromResult($"v{++calls}"),
+            v => v,
+            cacheCondition: _ => false);
+
+        Assert.AreEqual("v1", r1);
+        Assert.AreEqual("v2", r2);
+
+        var r3 = await cacheService.QueryCacheWithSelector(
+            "sel-zero-key",
+            () => Task.FromResult($"v{++calls}"),
+            v => v,
+            cachedMinutes: _ => TimeSpan.Zero);
+        var r4 = await cacheService.QueryCacheWithSelector(
+            "sel-zero-key",
+            () => Task.FromResult($"v{++calls}"),
+            v => v,
+            cachedMinutes: _ => TimeSpan.Zero);
+
+        Assert.AreEqual("v3", r3);
+        Assert.AreEqual("v4", r4);
+    }
+
+    [TestMethod]
+    public void AddTaskCanon_WithAddMemoryCacheFalse_DoesNotRegisterMemoryCache()
+    {
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddTaskCanon(addMemoryCache: false);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.IsNull(provider.GetService<IMemoryCache>());
+        Assert.IsNotNull(provider.GetRequiredService<RetryEngine>());
+        Assert.IsNotNull(provider.GetRequiredService<TimeoutStopper>());
+        Assert.IsNotNull(provider.GetRequiredService<CanonPool>());
+        Assert.IsNotNull(provider.GetRequiredService<CanonService>());
+        Assert.IsNotNull(provider.GetRequiredService<CanonQueue>());
+        Assert.IsNotNull(provider.GetRequiredService<WatchService>());
     }
 }

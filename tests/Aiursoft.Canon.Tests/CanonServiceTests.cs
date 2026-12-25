@@ -58,4 +58,53 @@ public class CanonServiceTests
         await Task.Delay(600);
         Assert.IsTrue(DemoService.DoneAsync, "After a while, the async job is done.");
     }
+
+    private sealed class DisposableFailingServiceDependency(TaskCompletionSource<bool> disposedSignal) : IDisposable
+    {
+        public void FailSync() => throw new InvalidOperationException("Sync failure");
+        public Task FailAsync() => throw new InvalidOperationException("Async failure");
+
+        public void Dispose()
+        {
+            disposedSignal.TrySetResult(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task Fire_WhenBulletThrows_CatchesExceptionAndDisposesDependency()
+    {
+        var disposedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddTaskCanon()
+            .AddSingleton(disposedSignal)
+            .AddTransient<DisposableFailingServiceDependency>()
+            .BuildServiceProvider();
+
+        var canon = services.GetRequiredService<CanonService>();
+        canon.Fire<DisposableFailingServiceDependency>(dep => dep.FailSync());
+
+        var completed = await Task.WhenAny(disposedSignal.Task, Task.Delay(3000));
+        Assert.AreEqual(disposedSignal.Task, completed);
+        Assert.IsTrue(await disposedSignal.Task);
+    }
+
+    [TestMethod]
+    public async Task FireAsync_WhenBulletThrows_CatchesExceptionAndDisposesDependency()
+    {
+        var disposedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddTaskCanon()
+            .AddSingleton(disposedSignal)
+            .AddTransient<DisposableFailingServiceDependency>()
+            .BuildServiceProvider();
+
+        var canon = services.GetRequiredService<CanonService>();
+        canon.FireAsync<DisposableFailingServiceDependency>(dep => dep.FailAsync());
+
+        var completed = await Task.WhenAny(disposedSignal.Task, Task.Delay(3000));
+        Assert.AreEqual(disposedSignal.Task, completed);
+        Assert.IsTrue(await disposedSignal.Task);
+    }
 }

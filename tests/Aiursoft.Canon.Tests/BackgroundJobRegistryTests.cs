@@ -219,4 +219,77 @@ public class BackgroundJobRegistryTests
         var task = queue.GetAllTasks().First(t => t.TaskId == taskId);
         Assert.AreEqual(TaskExecutionStatus.Cancelled, task.Status);
     }
+
+    [TestMethod]
+    public void TriggerNow_ByType_RegisteredType_EnqueuesManualTask()
+    {
+        var provider = BuildProvider();
+        var registry = provider.GetRequiredService<BackgroundJobRegistry>();
+        var queue = provider.GetRequiredService<ServiceTaskQueue>();
+
+        var taskId = registry.TriggerNow(typeof(HelloJob));
+
+        var task = queue.GetAllTasks().First(t => t.TaskId == taskId);
+        Assert.AreEqual(TaskTriggerSource.Manual, task.TriggerSource);
+        Assert.Contains("manual", task.TaskName);
+    }
+
+    [TestMethod]
+    public void TriggerNow_WithUnknownSource_TaskNameContainsUnknown()
+    {
+        var provider = BuildProvider();
+        var registry = provider.GetRequiredService<BackgroundJobRegistry>();
+        var queue = provider.GetRequiredService<ServiceTaskQueue>();
+
+        var taskId = registry.TriggerNow(typeof(HelloJob), TaskTriggerSource.Unknown);
+
+        var task = queue.GetAllTasks().First(t => t.TaskId == taskId);
+        Assert.AreEqual(TaskTriggerSource.Unknown, task.TriggerSource);
+        Assert.Contains("unknown", task.TaskName);
+    }
+
+    [TestMethod]
+    public void TriggerNow_ByTypeNameWithScheduledSource_EnqueuesScheduledTask()
+    {
+        var provider = BuildProvider();
+        var registry = provider.GetRequiredService<BackgroundJobRegistry>();
+        var queue = provider.GetRequiredService<ServiceTaskQueue>();
+
+        var taskId = registry.TriggerNow(nameof(GoodbyeJob), TaskTriggerSource.Scheduled);
+
+        var task = queue.GetAllTasks().First(t => t.TaskId == taskId);
+        Assert.AreEqual(TaskTriggerSource.Scheduled, task.TriggerSource);
+        Assert.Contains("scheduled", task.TaskName);
+    }
+
+    [TestMethod]
+    public async Task TriggerNow_ExecutedTaskAction_InvokesJobExecuteAsync()
+    {
+        var provider = BuildProvider();
+        var registry = provider.GetRequiredService<BackgroundJobRegistry>();
+        var queue = provider.GetRequiredService<ServiceTaskQueue>();
+
+        var taskId = registry.TriggerNow<HelloJob>();
+        var task = queue.GetAllTasks().First(t => t.TaskId == taskId);
+        var job = provider.GetRequiredService<HelloJob>();
+
+        await task.TaskAction(job);
+
+        Assert.AreEqual(typeof(HelloJob), task.ServiceType);
+    }
+
+    [TestMethod]
+    public void GetAll_WhenRegisteredTypeDoesNotImplementIBackgroundJob_ThrowsInvalidOperationException()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ServiceTaskQueue>();
+        services.AddTransient<object>();
+        services.AddSingleton(new RegisteredJob { JobType = typeof(object) });
+        services.AddSingleton<BackgroundJobRegistry>();
+        using var provider = services.BuildServiceProvider();
+
+        var registry = provider.GetRequiredService<BackgroundJobRegistry>();
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => registry.GetAll());
+    }
 }
